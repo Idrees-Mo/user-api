@@ -34,7 +34,7 @@
 
 ## What This Project Does
 
-A simple REST API that lets you **list** and **create** users. It is backed by a SQLite database file (`users.db`) that lives in the project folder. An Angular frontend running on `http://localhost:4200` talks to this API on `http://localhost:5190`.
+A full CRUD REST API that lets you **list, get, create, update, and delete** users. It is backed by a SQLite database file (`users.db`) that lives in the project folder. An Angular frontend running on `http://localhost:4200` talks to this API on `http://localhost:5190`.
 
 ---
 
@@ -68,7 +68,7 @@ UserApi/
 ├── Models/
 │   └── User.cs                  ← Database entity / table definition
 ├── Services/
-│   └── UserService.cs           ← Business logic layer (currently unused by controller)
+│   └── UserService.cs           ← Business logic layer (all DB operations live here)
 ├── Properties/
 │   └── launchSettings.json      ← Dev server port config
 ├── Program.cs                   ← App entry point and startup config
@@ -118,11 +118,11 @@ builder.Services.AddControllers();
 - This is equivalent to `app.use('/api', router)` in Express, but automatic.
 
 ```csharp
-builder.Services.AddSingleton<UserService>();
+builder.Services.AddScoped<UserService>();
 ```
 
-- Registers `UserService` as a singleton (one instance shared by everyone).
-- Three DI lifetimes exist: `AddSingleton` (one for app lifetime), `AddScoped` (one per HTTP request), `AddTransient` (new one every injection). For a stateless service, `AddScoped` is usually the right choice.
+- Registers `UserService` as **scoped** — one instance per HTTP request, matching the lifetime of `AppDbContext`.
+- Three DI lifetimes exist: `AddSingleton` (one for app lifetime), `AddScoped` (one per HTTP request), `AddTransient` (new one every injection). `AddScoped` is the right choice for services that depend on a DbContext.
 
 ```csharp
 builder.Services.AddCors(options =>
@@ -303,17 +303,26 @@ public class UserDto
 ```csharp
 public class UserService
 {
-    private static List<User> _users = new() { ... };
+    private readonly AppDbContext _context;
 
-    public List<User> GetAll() => _users;
-    public User Add(User user) { ... }
+    public UserService(AppDbContext context)
+    {
+        _context = context;
+    }
+
+    public async Task<List<UserDto>> GetAllAsync() { ... }
+    public async Task<UserDto?> GetByIdAsync(int id) { ... }
+    public async Task<UserDto> CreateAsync(CreateUserDto dto) { ... }
+    public async Task<UserDto?> UpdateAsync(int id, CreateUserDto dto) { ... }
+    public async Task<bool> DeleteAsync(int id) { ... }
 }
 ```
 
-- This was the **original in-memory implementation** before EF Core was added.
-- It is still registered in `Program.cs` (`AddSingleton<UserService>`) but the controller no longer uses it — the controller now talks directly to EF Core.
-- In a real app, the controller should call the service, and the service should call the database. That separation keeps business logic out of controllers.
-- This is the same Service pattern you use in Angular (`@Injectable` services).
+- `UserService` now owns **all database operations** — the controller never touches EF Core directly.
+- It takes `AppDbContext` via constructor injection, exactly the same DI pattern the controller uses.
+- The controller calls `_userService.GetAllAsync()` etc. — keeping route handling and business logic separate.
+- This is identical to the Angular pattern: Component → Service → HTTP/Data layer. Here it is: Controller → Service → DbContext.
+- Returning `UserDto` from the service (not raw `User`) means the controller never needs to know about the database shape.
 
 ---
 
@@ -330,47 +339,65 @@ public class UsersController : ControllerBase
 - In Express this is `router.get('/api/users', ...)`.
 
 ```csharp
-public UsersController(AppDbContext context, ILogger<UsersController> logger)
+public UsersController(UserService userService, ILogger<UsersController> logger)
 {
-    _context = context;
+    _userService = userService;
     _logger = logger;
 }
 ```
 
-- The constructor receives `AppDbContext` and `ILogger` via **Dependency Injection** automatically.
-- You never `new AppDbContext()` manually — .NET wires it up for you based on what you registered in `Program.cs`.
+- The controller now injects `UserService`, not `AppDbContext` directly.
+- The controller's only job is routing and HTTP responses — all data logic is in the service.
 
 ```csharp
+// GET api/users
 [HttpGet]
 public async Task<IActionResult> Get()
 {
-    var users = await _context.Users
-        .Select(u => new UserDto { Id = u.Id, Name = u.Name })
-        .ToListAsync();
-
-    return Ok(users);
+    var users = await _userService.GetAllAsync();
+    return Ok(users); // 200
 }
-```
 
-- `[HttpGet]` maps to `GET api/users`.
-- `_context.Users.Select(...).ToListAsync()` is a LINQ query that translates to `SELECT Id, Name FROM Users`.
-- `.Select(u => new UserDto {...})` projects the result — like `.map()` in JavaScript.
-- `Ok(users)` returns HTTP 200 with JSON body — like `res.json(users)` in Express.
+// GET api/users/1
+[HttpGet("{id}")]
+public async Task<IActionResult> GetById(int id)
+{
+    var user = await _userService.GetByIdAsync(id);
+    if (user == null) return NotFound(); // 404
+    return Ok(user); // 200
+}
 
-```csharp
+// POST api/users
 [HttpPost]
 public async Task<IActionResult> Post([FromBody] CreateUserDto dto)
 {
-    var user = new User { Name = dto.Name };
-    _context.Users.Add(user);
-    await _context.SaveChangesAsync();
-    return Ok(new UserDto { Id = user.Id, Name = user.Name });
+    var result = await _userService.CreateAsync(dto);
+    return CreatedAtAction(nameof(GetById), new { id = result.Id }, result); // 201
+}
+
+// PUT api/users/1
+[HttpPut("{id}")]
+public async Task<IActionResult> Update(int id, [FromBody] CreateUserDto dto)
+{
+    var result = await _userService.UpdateAsync(id, dto);
+    if (result == null) return NotFound(); // 404
+    return Ok(result); // 200
+}
+
+// DELETE api/users/1
+[HttpDelete("{id}")]
+public async Task<IActionResult> Delete(int id)
+{
+    var deleted = await _userService.DeleteAsync(id);
+    if (!deleted) return NotFound(); // 404
+    return NoContent(); // 204
 }
 ```
 
-- `[FromBody]` reads the JSON request body and maps it to `CreateUserDto` — like `req.body` in Express.
-- `_context.Users.Add(user)` stages the insert (nothing hits the DB yet).
-- `SaveChangesAsync()` commits — equivalent to `await user.save()` in Mongoose.
+- `[FromBody]` reads the JSON request body — like `req.body` in Express.
+- `CreatedAtAction` returns HTTP 201 with a `Location` header pointing to the new resource's URL.
+- `NoContent()` returns HTTP 204 — success with no response body, standard for DELETE.
+- All four HTTP verbs are covered: GET, POST, PUT, DELETE.
 
 ---
 
@@ -386,6 +413,9 @@ ASP.NET Core Middleware Pipeline (Program.cs)
     │  → Routing middleware matches URL to controller
     ▼
 UsersController.Get()
+    │  → Calls _userService.GetAllAsync()
+    ▼
+UserService.GetAllAsync()
     │  → Calls _context.Users.Select(...).ToListAsync()
     ▼
 AppDbContext (EF Core)
@@ -394,7 +424,7 @@ AppDbContext (EF Core)
 SQLite (users.db file)
     │  → Returns rows
     ▼
-EF Core maps rows → List<UserDto>
+EF Core maps rows → List<UserDto> (returned by UserService)
     ▼
 Controller returns Ok(users)
     ▼
@@ -519,6 +549,20 @@ Returns all users.
 
 ---
 
+### GET /api/users/:id
+
+Returns a single user by ID.
+
+**Response 200:**
+
+```json
+{ "id": 1, "name": "John" }
+```
+
+**Response 404** — user not found.
+
+---
+
 ### POST /api/users
 
 Creates a new user.
@@ -529,7 +573,7 @@ Creates a new user.
 { "name": "Alice" }
 ```
 
-**Response 200:**
+**Response 201** (Created) — includes a `Location` header pointing to the new resource:
 
 ```json
 { "id": 2, "name": "Alice" }
@@ -547,62 +591,59 @@ Creates a new user.
 
 ---
 
+### PUT /api/users/:id
+
+Updates an existing user's name.
+
+**Request body:**
+
+```json
+{ "name": "Alice Updated" }
+```
+
+**Response 200:**
+
+```json
+{ "id": 2, "name": "Alice Updated" }
+```
+
+**Response 404** — user not found.
+
+---
+
+### DELETE /api/users/:id
+
+Deletes a user.
+
+**Response 204** — success, no body.
+
+**Response 404** — user not found.
+
+---
+
 ## What to Learn Next
 
 Follow these in order — each builds on the previous one.
 
 ---
 
-### Step 1 — Complete CRUD (most immediate)
+### ✅ Step 1 — Complete CRUD
 
-You have GET and POST. Add PUT and DELETE to finish the standard REST set.
-
-```csharp
-// PUT api/users/1
-[HttpPut("{id}")]
-public async Task<IActionResult> Update(int id, [FromBody] CreateUserDto dto)
-{
-    var user = await _context.Users.FindAsync(id);
-    if (user == null) return NotFound();
-
-    user.Name = dto.Name;
-    await _context.SaveChangesAsync();
-    return Ok(new UserDto { Id = user.Id, Name = user.Name });
-}
-
-// DELETE api/users/1
-[HttpDelete("{id}")]
-public async Task<IActionResult> Delete(int id)
-{
-    var user = await _context.Users.FindAsync(id);
-    if (user == null) return NotFound();
-
-    _context.Users.Remove(user);
-    await _context.SaveChangesAsync();
-    return NoContent(); // HTTP 204 — like res.status(204).send()
-}
-```
-
-**Angular equivalent:** Adding `.put()` and `.delete()` methods to your `UserService`.
+**Done.** The API now has GET all, GET by ID, POST, PUT, and DELETE.
 
 ---
 
-### Step 2 — Move DB logic into the Service layer
+### ✅ Step 2 — Move DB logic into the Service layer
 
-Right now your controller talks to EF Core directly. The proper pattern is:
+**Done.** The architecture is now:
 
 ```
-Controller  →  Service  →  DbContext (EF Core)  →  Database
+Controller  →  UserService  →  AppDbContext (EF Core)  →  SQLite
 ```
 
-This keeps business logic out of controllers, exactly like Angular services keep logic out of components.
-
-**What to do:**
-
-1. Inject `AppDbContext` into `UserService` instead of `UserService` being in-memory.
-2. Move the `GetAll`, `Add`, `Update`, `Delete` methods there.
-3. Change `UserService` registration from `AddSingleton` to `AddScoped` (one per HTTP request, same lifetime as DbContext).
-4. Have the controller call `_userService.GetAll()` instead of `_context.Users` directly.
+- `UserService` owns all database operations.
+- The controller only handles routing and HTTP responses.
+- `UserService` is registered as `AddScoped` (one per request, matching DbContext lifetime).
 
 ---
 
@@ -747,12 +788,12 @@ app.UseExceptionHandler(errorApp =>
 ### Suggested Learning Order Summary
 
 ```
-1. ✅ GET + POST (done)
-2. → Add PUT + DELETE
-3. → Move logic into UserService
-4. → Switch to EF Migrations
-5. → Add Swagger UI
-6. → Proper HTTP status codes
+1. ✅ GET + POST
+2. ✅ Add PUT + DELETE
+3. ✅ Move logic into UserService
+4. ✅ Proper HTTP status codes (201, 204, 404)
+5. → Switch to EF Migrations
+6. → Add Swagger UI
 7. → Global error handling
 8. → SQL Server (when ready)
 ```
