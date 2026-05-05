@@ -1,27 +1,57 @@
-// Controllers/UsersController.cs
+// Updated Controller (with EF + DTO + Validation + Logging
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 [ApiController]
 [Route("api/[controller]")]
 public class UsersController : ControllerBase
 {
-    private readonly UserService _service;
+    private readonly AppDbContext _context;
+    private readonly ILogger<UsersController> _logger;
 
-    public UsersController(UserService service)
+    public UsersController(AppDbContext context, ILogger<UsersController> logger)
     {
-        _service = service;
+        _context = context;
+        _logger = logger;
     }
 
+    // GET: api/users
     [HttpGet]
-    public IActionResult Get()
+    public async Task<IActionResult> Get()
     {
-        return Ok(_service.GetAll());
+        _logger.LogInformation("Fetching all users");
+
+        var users = await _context.Users
+            .Select(u => new UserDto
+            {
+                Id = u.Id,
+                Name = u.Name
+            })
+            .ToListAsync();
+
+        return Ok(users);
     }
 
+    // POST: api/users
     [HttpPost]
-    public IActionResult Post([FromBody] User user)
+    public async Task<IActionResult> Post([FromBody] CreateUserDto dto)
     {
-        var created = _service.Add(user);
-        return Ok(created);
+        _logger.LogInformation("Creating a new user with name: {Name}", dto.Name);
+
+        var user = new User
+        {
+            Name = dto.Name
+        };
+
+        _context.Users.Add(user);
+        await _context.SaveChangesAsync();
+
+        var result = new UserDto
+        {
+            Id = user.Id,
+            Name = user.Name
+        };
+
+        return Ok(result);
     }
 }
