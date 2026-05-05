@@ -549,23 +549,210 @@ Creates a new user.
 
 ## What to Learn Next
 
-These are natural next steps from where this project stands:
+Follow these in order — each builds on the previous one.
 
-1. **EF Core Migrations** — instead of `EnsureCreated()`, use proper schema versioning:
+---
 
-   ```bash
-   dotnet ef migrations add InitialCreate
-   dotnet ef database update
-   ```
+### Step 1 — Complete CRUD (most immediate)
 
-2. **Move DB logic into the Service** — the controller currently calls EF directly. The clean pattern is: Controller → Service → DbContext.
+You have GET and POST. Add PUT and DELETE to finish the standard REST set.
 
-3. **Add Delete and Update endpoints** — `[HttpDelete("{id}")]` and `[HttpPut("{id}")]`.
+```csharp
+// PUT api/users/1
+[HttpPut("{id}")]
+public async Task<IActionResult> Update(int id, [FromBody] CreateUserDto dto)
+{
+    var user = await _context.Users.FindAsync(id);
+    if (user == null) return NotFound();
 
-4. **Add Swagger / OpenAPI UI** — `builder.Services.AddOpenApi()` gives you an interactive API explorer in the browser (like Postman but built-in).
+    user.Name = dto.Name;
+    await _context.SaveChangesAsync();
+    return Ok(new UserDto { Id = user.Id, Name = user.Name });
+}
 
-5. **Validation with `ModelState`** — already working via `[Required]` / `[MinLength]` on DTOs.
+// DELETE api/users/1
+[HttpDelete("{id}")]
+public async Task<IActionResult> Delete(int id)
+{
+    var user = await _context.Users.FindAsync(id);
+    if (user == null) return NotFound();
 
-6. **Environment-specific config** — put dev overrides in `appsettings.Development.json` (the file is already there, just empty).
+    _context.Users.Remove(user);
+    await _context.SaveChangesAsync();
+    return NoContent(); // HTTP 204 — like res.status(204).send()
+}
+```
 
-7. **Switch to SQL Server** — change `UseSqlite` to `UseSqlServer` in `Program.cs` and update the connection string. Everything else stays the same.
+**Angular equivalent:** Adding `.put()` and `.delete()` methods to your `UserService`.
+
+---
+
+### Step 2 — Move DB logic into the Service layer
+
+Right now your controller talks to EF Core directly. The proper pattern is:
+
+```
+Controller  →  Service  →  DbContext (EF Core)  →  Database
+```
+
+This keeps business logic out of controllers, exactly like Angular services keep logic out of components.
+
+**What to do:**
+
+1. Inject `AppDbContext` into `UserService` instead of `UserService` being in-memory.
+2. Move the `GetAll`, `Add`, `Update`, `Delete` methods there.
+3. Change `UserService` registration from `AddSingleton` to `AddScoped` (one per HTTP request, same lifetime as DbContext).
+4. Have the controller call `_userService.GetAll()` instead of `_context.Users` directly.
+
+---
+
+### Step 3 — EF Core Migrations (proper schema versioning)
+
+Right now `EnsureCreated()` creates the DB on first run but **cannot update it** if you add a new column. Migrations solve this — they are like Git commits for your database schema.
+
+```bash
+# One-time tool install
+dotnet tool install --global dotnet-ef
+
+# Create your first migration (snapshot of current schema)
+dotnet ef migrations add InitialCreate
+
+# Apply it to the database
+dotnet ef database update
+```
+
+After this, every time you change a Model:
+
+```bash
+dotnet ef migrations add AddEmailToUser
+dotnet ef database update
+```
+
+**Node equivalent:** Knex migrations / Mongoose `migrate-mongo`.
+
+---
+
+### Step 4 — Add Swagger UI (interactive API docs)
+
+Swagger gives you a browser-based UI to test your endpoints without Postman. The package is already referenced in your `.csproj`.
+
+Add to `Program.cs`:
+
+```csharp
+builder.Services.AddOpenApi(); // already there if using .NET 10 template
+
+// then after app.Build():
+app.MapOpenApi();
+app.UseSwaggerUI(c => c.SwaggerEndpoint("/openapi/v1.json", "UserApi v1"));
+```
+
+Then open: `http://localhost:5190/swagger`
+
+---
+
+### Step 5 — Environment-specific configuration
+
+Your `appsettings.Development.json` is already wired up but empty. Use it to override settings for dev only.
+
+**Example:** use a different DB file in dev vs production:
+
+`appsettings.json` (production default):
+
+```json
+{
+  "ConnectionStrings": {
+    "DefaultConnection": "Data Source=/var/data/users.db"
+  }
+}
+```
+
+`appsettings.Development.json` (dev override):
+
+```json
+{
+  "ConnectionStrings": {
+    "DefaultConnection": "Data Source=users.db"
+  }
+}
+```
+
+.NET automatically picks `appsettings.Development.json` when `ASPNETCORE_ENVIRONMENT=Development` (set in `launchSettings.json`).
+
+**Angular equivalent:** `environment.ts` vs `environment.prod.ts`.
+
+---
+
+### Step 6 — Return proper HTTP status codes
+
+Right now both endpoints return `Ok()` (HTTP 200) for everything. RESTful convention:
+
+| Situation              | Method to return       | Status Code |
+| ---------------------- | ---------------------- | ----------- |
+| Success GET            | `Ok(data)`             | 200         |
+| Success POST (created) | `CreatedAtAction(...)` | 201         |
+| Success DELETE         | `NoContent()`          | 204         |
+| Not found              | `NotFound()`           | 404         |
+| Bad input              | `BadRequest(message)`  | 400         |
+
+Change your POST to return 201:
+
+```csharp
+return CreatedAtAction(nameof(Get), new { id = result.Id }, result);
+```
+
+---
+
+### Step 7 — Switch to SQL Server (when you have one)
+
+When you are ready for a real database, only two lines change:
+
+In `Program.cs`, swap:
+
+```csharp
+options.UseSqlite(connectionString)
+// to:
+options.UseSqlServer(connectionString)
+```
+
+In `appsettings.json`, swap:
+
+```json
+"DefaultConnection": "Server=localhost;Database=UsersDb;Trusted_Connection=True;TrustServerCertificate=True;"
+```
+
+Everything else — models, EF queries, services, controllers — stays exactly the same. That is the power of EF Core abstracting the database.
+
+---
+
+### Step 8 — Global error handling (instead of try/catch everywhere)
+
+Instead of wrapping every controller method in try/catch, add a single global handler in `Program.cs`:
+
+```csharp
+app.UseExceptionHandler(errorApp =>
+{
+    errorApp.Run(async context =>
+    {
+        context.Response.StatusCode = 500;
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsJsonAsync(new { error = "An unexpected error occurred." });
+    });
+});
+```
+
+**Express equivalent:** `app.use((err, req, res, next) => { res.status(500).json(...) })`.
+
+---
+
+### Suggested Learning Order Summary
+
+```
+1. ✅ GET + POST (done)
+2. → Add PUT + DELETE
+3. → Move logic into UserService
+4. → Switch to EF Migrations
+5. → Add Swagger UI
+6. → Proper HTTP status codes
+7. → Global error handling
+8. → SQL Server (when ready)
+```
