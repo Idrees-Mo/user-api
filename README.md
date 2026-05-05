@@ -697,21 +697,47 @@ EF Core generates the SQL `ALTER TABLE` automatically. You never write SQL by ha
 
 ---
 
-### Step 4 — Add Swagger UI (interactive API docs)
+### ✅ Step 4 — Add Swagger UI (interactive API docs)
 
-Swagger gives you a browser-based UI to test your endpoints without Postman. The package is already referenced in your `.csproj`.
+**Done.** Swagger UI is now running at `http://localhost:5190/` (the root path).
 
-Add to `Program.cs`:
+**What changed in the code:**
+
+`Program.cs` — added OpenAPI spec generation and a simple Swagger UI endpoint:
 
 ```csharp
-builder.Services.AddOpenApi(); // already there if using .NET 10 template
+// In builder.Services section:
+builder.Services.AddOpenApi();
 
-// then after app.Build():
-app.MapOpenApi();
-app.UseSwaggerUI(c => c.SwaggerEndpoint("/openapi/v1.json", "UserApi v1"));
+// After app.Build():
+app.MapOpenApi(); // Generates OpenAPI spec at /openapi/v1.json
+
+// Serve Swagger UI from CDN at the root:
+app.MapGet("/", async context =>
+{
+    context.Response.ContentType = "text/html";
+    await context.Response.SendFileAsync(Path.Combine(AppContext.BaseDirectory, "swagger-ui.html"));
+});
 ```
 
-Then open: `http://localhost:5190/swagger`
+`swagger-ui.html` — a simple HTML file that loads Swagger UI from a CDN and points to your OpenAPI spec.
+
+**Why this approach?** Avoids Swashbuckle version conflicts entirely. Uses .NET 10's native OpenAPI generation + a lightweight CDN-based UI.
+
+**How to use it:**
+
+1. Start the API: `dotnet run`
+2. Open `http://localhost:5190/` in your browser (Swagger UI at root)
+3. You will see an interactive UI with all your endpoints listed (GET, POST, PUT, DELETE)
+4. Click on any endpoint, fill in parameters, and click "Execute" to test it live
+5. Swagger shows request/response bodies and status codes
+
+**Why this is better than Postman for learning:**
+
+- Built-in to your API — always synced with your actual code
+- No separate tool to manage
+- Great for API documentation — automatically generated from your code
+- Perfect for sharing with teammates
 
 ---
 
@@ -817,7 +843,8 @@ app.UseExceptionHandler(errorApp =>
 3. ✅ Move logic into UserService
 4. ✅ Proper HTTP status codes (201, 204, 404)
 5. ✅ Switch to EF Migrations
-6. → Add Swagger UI
-7. → Global error handling
-8. → SQL Server (when ready)
+6. ✅ Add Swagger UI
+7. → Environment-specific configuration
+8. → Global error handling
+9. → SQL Server (when ready)
 ```
