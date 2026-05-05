@@ -647,27 +647,51 @@ Controller  →  UserService  →  AppDbContext (EF Core)  →  SQLite
 
 ---
 
-### Step 3 — EF Core Migrations (proper schema versioning)
+### ✅ Step 3 — EF Core Migrations (proper schema versioning)
 
-Right now `EnsureCreated()` creates the DB on first run but **cannot update it** if you add a new column. Migrations solve this — they are like Git commits for your database schema.
+**Done.** `EnsureCreated()` has been replaced with `Migrate()`, and the `Migrations/` folder now exists in the project.
 
-```bash
-# One-time tool install
-dotnet tool install --global dotnet-ef
+**What changed in the code:**
 
-# Create your first migration (snapshot of current schema)
-dotnet ef migrations add InitialCreate
+`Program.cs` — startup now calls `Migrate()` instead of `EnsureCreated()`:
 
-# Apply it to the database
-dotnet ef database update
+```csharp
+// Before (EnsureCreated — cannot handle schema changes):
+db.Database.EnsureCreated();
+
+// After (Migrate — applies any pending migrations on startup):
+db.Database.Migrate();
 ```
 
-After this, every time you change a Model:
+**Generated files** (do not edit manually):
+
+```
+Migrations/
+├── 20260505115352_InitialCreate.cs          ← the actual SQL to create tables
+├── 20260505115352_InitialCreate.Designer.cs ← EF metadata snapshot
+└── AppDbContextModelSnapshot.cs             ← current schema baseline
+```
+
+**The workflow going forward** — every time you change a Model (e.g. add an `Email` property to `User`):
 
 ```bash
+# 1. Create a new migration (snapshots what changed)
 dotnet ef migrations add AddEmailToUser
+
+# 2. Apply it to the database
 dotnet ef database update
 ```
+
+EF Core generates the SQL `ALTER TABLE` automatically. You never write SQL by hand.
+
+**Why this is better than `EnsureCreated()`:**
+
+| `EnsureCreated()`            | Migrations                                             |
+| ---------------------------- | ------------------------------------------------------ |
+| Creates DB on first run only | Tracks every schema change over time                   |
+| Cannot add/remove columns    | Generates ALTER TABLE automatically                    |
+| No history                   | `__EFMigrationsHistory` table records what was applied |
+| Dev only                     | Safe for production deployments                        |
 
 **Node equivalent:** Knex migrations / Mongoose `migrate-mongo`.
 
@@ -792,7 +816,7 @@ app.UseExceptionHandler(errorApp =>
 2. ✅ Add PUT + DELETE
 3. ✅ Move logic into UserService
 4. ✅ Proper HTTP status codes (201, 204, 404)
-5. → Switch to EF Migrations
+5. ✅ Switch to EF Migrations
 6. → Add Swagger UI
 7. → Global error handling
 8. → SQL Server (when ready)

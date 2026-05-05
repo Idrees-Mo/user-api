@@ -26,7 +26,7 @@ app.UseCors("AllowAngularDev");
 using (var scope = app.Services.CreateScope())
 {
 	var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-	db.Database.EnsureCreated();
+	db.Database.Migrate(); // applies any pending migrations automatically on startup
 }
 
 app.MapControllers();
